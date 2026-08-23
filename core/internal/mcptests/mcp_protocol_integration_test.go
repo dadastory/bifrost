@@ -2,10 +2,8 @@ package mcptests
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
@@ -16,42 +14,28 @@ import (
 // MCP PROTOCOL INTEGRATION TESTS
 // =============================================================================
 //
-// These tests use REAL MCP STDIO servers (Node.js-based) to test the actual
+// These tests use real hermetic MCP STDIO servers to test the actual
 // MCP protocol end-to-end, including JSON-RPC communication, serialization,
 // and protocol-level error handling.
 //
-// The test servers are located in: examples/mcps/
+// The fixtures are served by the current Go test executable:
 // - test-tools-server: Basic tools (echo, calculator, weather, delay, throw_error)
 // - parallel-test-server: Tools with different delays for parallel testing
 // - error-test-server: Tools that simulate various error scenarios
 // - edge-case-server: Tools for edge case testing
-//
-// KNOWN ISSUE: Currently skipped due to "broken pipe" errors when communicating
-// between mark3labs/mcp-go (Go client) and @modelcontextprotocol/sdk (Node.js servers).
-// The servers connect successfully and tools are discovered, but tool execution fails.
-// This appears to be a protocol compatibility issue that needs to be resolved.
-//
-// In the meantime, 95% of tests use InProcess tools which provide excellent coverage.
 // =============================================================================
 
 // TestProtocol_BasicToolExecution tests basic tool execution with real STDIO server
 func TestProtocol_BasicToolExecution(t *testing.T) {
-	t.Skip("Skipping due to mark3labs/mcp-go <-> @modelcontextprotocol/sdk compatibility issue (broken pipe)")
 	t.Parallel()
 
-	// Get path to test-tools-server
-	serverPath := getTestToolsServerPath(t)
-
-	// Create STDIO client config
-	clientConfig := GetSampleSTDIOClientConfig("node", []string{serverPath})
+	clientConfig := newHermeticSTDIOClientConfig(t, "test-tools")
 	clientConfig.ID = "test-tools-client"
 	clientConfig.Name = "TestToolsServer"
+	clientConfig.IsCodeModeClient = false
 
 	// Create MCP manager with STDIO client
 	manager := setupMCPManager(t, clientConfig)
-
-	// Wait for connection to establish (STDIO servers need time to start)
-	time.Sleep(5 * time.Second)
 
 	// Verify client is connected
 	clients := manager.GetClients()
@@ -125,19 +109,13 @@ func TestProtocol_BasicToolExecution(t *testing.T) {
 
 // TestProtocol_ParallelExecution tests parallel tool execution with real STDIO server
 func TestProtocol_ParallelExecution(t *testing.T) {
-	t.Skip("Skipping due to mark3labs/mcp-go <-> @modelcontextprotocol/sdk compatibility issue (broken pipe)")
 	t.Parallel()
 
-	// Add parallel-test-server
-	serverPath := getParallelTestServerPath(t)
-	clientConfig := GetSampleSTDIOClientConfig("node", []string{serverPath})
+	clientConfig := newHermeticSTDIOClientConfig(t, "parallel")
 	clientConfig.ID = "parallel-test-client"
 	clientConfig.Name = "ParallelTestServer"
 
 	manager := setupMCPManager(t, clientConfig)
-
-	// Wait for connection to establish (STDIO servers need time to start)
-	time.Sleep(5 * time.Second)
 
 	// Verify connection
 	clients := manager.GetClients()
@@ -195,19 +173,13 @@ func TestProtocol_ParallelExecution(t *testing.T) {
 
 // TestProtocol_ErrorHandling tests error scenarios with real STDIO server
 func TestProtocol_ErrorHandling(t *testing.T) {
-	t.Skip("Skipping due to mark3labs/mcp-go <-> @modelcontextprotocol/sdk compatibility issue (broken pipe)")
 	t.Parallel()
 
-	// Add error-test-server
-	serverPath := getErrorTestServerPath(t)
-	clientConfig := GetSampleSTDIOClientConfig("node", []string{serverPath})
+	clientConfig := newHermeticSTDIOClientConfig(t, "error")
 	clientConfig.ID = "error-test-client"
 	clientConfig.Name = "ErrorTestServer"
 
 	manager := setupMCPManager(t, clientConfig)
-
-	// Wait for connection to establish (STDIO servers need time to start)
-	time.Sleep(5 * time.Second)
 
 	// Verify connection
 	clients := manager.GetClients()
@@ -226,7 +198,7 @@ func TestProtocol_ErrorHandling(t *testing.T) {
 			Type: schemas.Ptr("function"),
 			Function: schemas.ChatAssistantMessageToolCallFunction{
 				Name:      schemas.Ptr("ErrorTestServer-intermittent_fail"),
-				Arguments: `{"id": "fail1", "fail_rate": 1.0}`,
+				Arguments: `{"id": "fail1", "fail_rate": 100.0}`,
 			},
 		}
 
@@ -288,19 +260,13 @@ func TestProtocol_ErrorHandling(t *testing.T) {
 
 // TestProtocol_EdgeCases tests edge cases with real STDIO server
 func TestProtocol_EdgeCases(t *testing.T) {
-	t.Skip("Skipping due to mark3labs/mcp-go <-> @modelcontextprotocol/sdk compatibility issue (broken pipe)")
 	t.Parallel()
 
-	// Add edge-case-server
-	serverPath := getEdgeCaseServerPath(t)
-	clientConfig := GetSampleSTDIOClientConfig("node", []string{serverPath})
+	clientConfig := newHermeticSTDIOClientConfig(t, "edge-case")
 	clientConfig.ID = "edge-case-client"
 	clientConfig.Name = "EdgeCaseServer"
 
 	manager := setupMCPManager(t, clientConfig)
-
-	// Wait for connection to establish (STDIO servers need time to start)
-	time.Sleep(5 * time.Second)
 
 	// Verify connection
 	clients := manager.GetClients()
@@ -443,18 +409,14 @@ func TestProtocol_EdgeCases(t *testing.T) {
 
 // TestProtocol_ToolCallIDPreservation tests that tool call IDs are preserved through protocol
 func TestProtocol_ToolCallIDPreservation(t *testing.T) {
-	t.Skip("Skipping due to mark3labs/mcp-go <-> @modelcontextprotocol/sdk compatibility issue (broken pipe)")
 	t.Parallel()
 
-	serverPath := getTestToolsServerPath(t)
-	clientConfig := GetSampleSTDIOClientConfig("node", []string{serverPath})
+	clientConfig := newHermeticSTDIOClientConfig(t, "test-tools")
 	clientConfig.ID = "id-test-client"
 	clientConfig.Name = "IDTestServer"
+	clientConfig.IsCodeModeClient = false
 
 	manager := setupMCPManager(t, clientConfig)
-
-	// Wait for connection to establish (STDIO servers need time to start)
-	time.Sleep(5 * time.Second)
 
 	// Verify connection
 	clients := manager.GetClients()
@@ -497,39 +459,4 @@ func TestProtocol_ToolCallIDPreservation(t *testing.T) {
 			}
 		})
 	}
-}
-
-// =============================================================================
-// HELPER FUNCTIONS
-// =============================================================================
-
-// getTestToolsServerPath returns the path to the test-tools-server
-func getTestToolsServerPath(t *testing.T) string {
-	t.Helper()
-
-	// Path from bifrost root: examples/mcps/test-tools-server/dist/index.js
-	// Current working directory is: core/internal/mcptests
-	path := filepath.Join("..", "..", "..", "examples", "mcps", "test-tools-server", "dist", "index.js")
-	return path
-}
-
-// getParallelTestServerPath returns the path to the parallel-test-server
-func getParallelTestServerPath(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join("..", "..", "..", "examples", "mcps", "parallel-test-server", "dist", "index.js")
-	return path
-}
-
-// getErrorTestServerPath returns the path to the error-test-server
-func getErrorTestServerPath(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join("..", "..", "..", "examples", "mcps", "error-test-server", "dist", "index.js")
-	return path
-}
-
-// getEdgeCaseServerPath returns the path to the edge-case-server
-func getEdgeCaseServerPath(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join("..", "..", "..", "examples", "mcps", "edge-case-server", "dist", "index.js")
-	return path
 }

@@ -17,67 +17,28 @@ import (
 func TestHealthCheckSTDIOServerDropAndRecoverIn20Seconds(t *testing.T) {
 	t.Parallel()
 
-	// Use temperature STDIO server
-	bifrostRoot := "/Users/prathammaxim/Desktop/bifrost"
-	clientConfig := GetTemperatureMCPClientConfig(bifrostRoot)
+	clientConfig := newHermeticSTDIOClientConfig(t, "temperature")
 	clientConfig.ID = "stdio-health-recovery-test"
 
-	// 1. Create STDIO client with bifrost manager
 	manager := setupMCPManager(t, clientConfig)
 
-	// Wait for initial connection
-	time.Sleep(1 * time.Second)
+	require.Eventually(t, func() bool {
+		clients := manager.GetClients()
+		return len(clients) == 1 && clients[0].State == schemas.MCPConnectionStateHealthy
+	}, 5*time.Second, 10*time.Millisecond, "fixture-backed STDIO client should become healthy")
 
-	clients := manager.GetClients()
-	if len(clients) == 0 {
-		t.Skip("Temperature STDIO server not available")
-	}
-	require.Len(t, clients, 1, "should have one STDIO client")
-
-	// 2. Verify connected state
-	assert.Equal(t, schemas.MCPConnectionStateHealthy, clients[0].State, "client should be connected initially")
-	t.Logf("✅ STDIO client connected: %s", clients[0].ExecutionConfig.ID)
-
-	// 3. Kill STDIO process (remove and re-add to simulate server drop)
-	clientID := clients[0].ExecutionConfig.ID
-	err := manager.RemoveClient(clientID)
+	err := manager.RemoveClient(clientConfig.ID)
 	require.NoError(t, err, "should remove client to simulate server drop")
-	t.Logf("🔴 Simulated STDIO server drop by removing client")
+	require.Eventually(t, func() bool {
+		return len(manager.GetClients()) == 0
+	}, time.Second, 10*time.Millisecond, "removed client should disappear")
 
-	// 4. Wait for health monitor to detect (should see disconnected state)
-	time.Sleep(3 * time.Second)
-	clients = manager.GetClients()
-	assert.Len(t, clients, 0, "client should be removed after drop")
-	t.Logf("✅ Health monitor detected server drop")
-
-	// 5. Restart STDIO process (re-add client)
 	err = manager.AddClient(context.Background(), &clientConfig)
 	require.NoError(t, err, "should re-add client to simulate server recovery")
-	t.Logf("🔄 Simulated STDIO server recovery by re-adding client")
-
-	// 6. Wait up to 20 seconds for health monitor to detect recovery
-	maxWaitTime := 20 * time.Second
-	checkInterval := 2 * time.Second
-	deadline := time.Now().Add(maxWaitTime)
-	recovered := false
-
-	for time.Now().Before(deadline) {
-		time.Sleep(checkInterval)
-		clients = manager.GetClients()
-		if len(clients) > 0 && clients[0].State == schemas.MCPConnectionStateHealthy {
-			recovered = true
-			t.Logf("✅ Health monitor detected recovery after %v", time.Since(deadline.Add(-maxWaitTime)))
-			break
-		}
-		t.Logf("⏳ Waiting for recovery... (elapsed: %v)", time.Since(deadline.Add(-maxWaitTime)))
-	}
-
-	// 7. Verify health monitor detects recovery (should see connected state)
-	require.True(t, recovered, "client should recover within 20 seconds")
-	clients = manager.GetClients()
-	require.Len(t, clients, 1, "should have client after recovery")
-	assert.Equal(t, schemas.MCPConnectionStateHealthy, clients[0].State, "client should be connected after recovery")
-	t.Logf("✅ STDIO server drop and recovery test completed successfully")
+	require.Eventually(t, func() bool {
+		clients := manager.GetClients()
+		return len(clients) == 1 && clients[0].State == schemas.MCPConnectionStateHealthy
+	}, 5*time.Second, 10*time.Millisecond, "re-added fixture-backed STDIO client should recover")
 }
 
 // =============================================================================

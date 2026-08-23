@@ -47,9 +47,6 @@ type AgentTestConfig struct {
 func SetupAgentTest(t *testing.T, config AgentTestConfig) (*mcp.MCPManager, *DynamicLLMMocker, *schemas.BifrostContext) {
 	t.Helper()
 
-	// Initialize global MCP server paths
-	InitMCPServerPaths(t)
-
 	// Build client configs
 	clientConfigs := []schemas.MCPClientConfig{}
 

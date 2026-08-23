@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	bifrost "github.com/maximhq/bifrost/core"
@@ -17,23 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var initMCPServerPathsOnce sync.Once
 var stdioFixtureSemaphore = make(chan struct{}, 2)
 
 // =============================================================================
 // SETUP HELPERS FOR CODE MODE WITH STDIO SERVERS
 // =============================================================================
-
-// toCamelCase converts kebab-case to camelCase (e.g., "edge-case-server" -> "edgeCaseServer")
-func toCamelCase(s string) string {
-	parts := strings.Split(s, "-")
-	for i := 1; i < len(parts); i++ {
-		if len(parts[i]) > 0 {
-			parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
-		}
-	}
-	return strings.Join(parts, "")
-}
 
 // setupCodeModeWithSTDIOServers sets up multiple STDIO MCP servers for code mode testing
 // Uses fixture functions for proper server configuration
@@ -45,12 +30,6 @@ func setupCodeModeWithSTDIOServers(t *testing.T, serverNames ...string) (*mcp.MC
 		<-stdioFixtureSemaphore
 	})
 
-	// Initialize MCP server paths (guarded against concurrent execution)
-	initMCPServerPathsOnce.Do(func() {
-		InitMCPServerPaths(t)
-	})
-
-	bifrostRoot := GetBifrostRoot(t)
 	var clientConfigs []schemas.MCPClientConfig
 
 	for _, serverName := range serverNames {
@@ -59,53 +38,34 @@ func setupCodeModeWithSTDIOServers(t *testing.T, serverNames ...string) (*mcp.MC
 		// Use fixture functions for known servers, otherwise set up manually
 		switch serverName {
 		case "temperature":
-			config = GetTemperatureMCPClientConfig(bifrostRoot)
+			config = newHermeticSTDIOClientConfig(t, "temperature")
 			config.IsCodeModeClient = true
 			config.ID = "temperature-client" // Match test expectations
 			config.Name = "temperature"      // Use lowercase to match test code
 			config.ToolsToAutoExecute = []string{"executeToolCode", "listToolFiles", "readToolFile"}
 		case "go-test-server":
-			config = GetGoTestServerConfig(bifrostRoot)
-			config.ID = "goTestServer-client" // Match test expectations
-			config.Name = "goTestServer"      // Use camelCase to match test code
+			config = newHermeticSTDIOClientConfig(t, "go-test")
+			config.ID = "goTestServer-client"
+			config.Name = "goTestServer"
 			config.ToolsToAutoExecute = []string{"executeToolCode", "listToolFiles", "readToolFile"}
 		case "edge-case-server":
-			config = GetEdgeCaseServerConfig(bifrostRoot)
-			config.ID = "edgeCaseServer-client" // Match test expectations
-			config.Name = "edgeCaseServer"      // Use camelCase to match test code
+			config = newHermeticSTDIOClientConfig(t, "edge-case")
+			config.ID = "edgeCaseServer-client"
+			config.Name = "edgeCaseServer"
 			config.ToolsToAutoExecute = []string{"executeToolCode", "listToolFiles", "readToolFile"}
 		case "error-test-server":
-			config = GetErrorTestServerConfig(bifrostRoot)
-			config.ID = "errorTestServer-client" // Match test expectations
-			config.Name = "errorTestServer"      // Use camelCase to match test code
+			config = newHermeticSTDIOClientConfig(t, "error")
+			config.ID = "errorTestServer-client"
+			config.Name = "errorTestServer"
 			config.ToolsToAutoExecute = []string{"executeToolCode", "listToolFiles", "readToolFile"}
 		case "parallel-test-server":
-			config = GetParallelTestServerConfig(bifrostRoot)
-			config.ID = "parallelTestServer-client" // Match test expectations
-			config.Name = "parallelTestServer"      // Use camelCase to match test code
+			config = newHermeticSTDIOClientConfig(t, "parallel")
+			config.ID = "parallelTestServer-client"
+			config.Name = "parallelTestServer"
 			config.ToolsToAutoExecute = []string{"executeToolCode", "listToolFiles", "readToolFile"}
 		case "test-tools-server":
-			// test-tools-server doesn't have a fixture, set up manually
-			examplesRoot := filepath.Join(bifrostRoot, "..", "examples")
-			serverPath := filepath.Join(examplesRoot, "mcps", "test-tools-server", "dist", "index.js")
-
-			// Verify server exists
-			if _, err := os.Stat(serverPath); err != nil {
-				t.Fatalf("test-tools-server not found at %s", serverPath)
-			}
-
-			config = schemas.MCPClientConfig{
-				ID:             "test-tools-server-client",
-				Name:           "testToolsServer", // camelCase to match test code
-				ConnectionType: schemas.MCPConnectionTypeSTDIO,
-				StdioConfig: &schemas.MCPStdioConfig{
-					Command: "node",
-					Args:    []string{serverPath},
-				},
-				IsCodeModeClient:   true,
-				ToolsToExecute:     []string{"*"},
-				ToolsToAutoExecute: []string{"executeToolCode", "listToolFiles", "readToolFile"},
-			}
+			config = newHermeticSTDIOClientConfig(t, "test-tools")
+			config.ToolsToAutoExecute = []string{"executeToolCode", "listToolFiles", "readToolFile"}
 		default:
 			t.Fatalf("Unknown server: %s", serverName)
 		}

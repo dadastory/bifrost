@@ -24,44 +24,25 @@ import (
 // =============================================================================
 
 var (
-	// Global paths to MCP server binaries (initialized once)
+	// Global repository roots retained for tests that inspect example files.
+	// MCP servers themselves are hermetic and do not use these paths.
 	mcpServerPaths struct {
-		TemperatureServer  string
-		GoTestServer       string
-		EdgeCaseServer     string
-		ParallelTestServer string
-		ErrorTestServer    string
-		BifrostRoot        string
-		ExamplesRoot       string
+		BifrostRoot  string
+		ExamplesRoot string
 	}
+	mcpServerPathsOnce sync.Once
 )
 
-// InitMCPServerPaths initializes the global MCP server paths
-// Call this in tests that need STDIO MCP servers
+const hermeticMCPFixtureEnv = "BIFROST_MCP_STDIO_FIXTURE"
+
+// InitMCPServerPaths initializes repository roots used by source-fixture tests.
+// STDIO MCP fixtures do not depend on these paths.
 func InitMCPServerPaths(t *testing.T) {
-	if mcpServerPaths.BifrostRoot != "" {
-		return // Already initialized
-	}
-
-	bifrostRoot := GetBifrostRoot(t)
-	examplesRoot := filepath.Join(bifrostRoot, "..", "examples")
-
-	mcpServerPaths.BifrostRoot = bifrostRoot
-	mcpServerPaths.ExamplesRoot = examplesRoot
-	mcpServerPaths.TemperatureServer = filepath.Join(examplesRoot, "mcps", "temperature", "dist", "index.js")
-	mcpServerPaths.GoTestServer = filepath.Join(examplesRoot, "mcps", "go-test-server", "bin", "go-test-server")
-	mcpServerPaths.EdgeCaseServer = filepath.Join(examplesRoot, "mcps", "edge-case-server", "bin", "edge-case-server")
-	mcpServerPaths.ParallelTestServer = filepath.Join(examplesRoot, "mcps", "parallel-test-server", "bin", "parallel-test-server")
-	mcpServerPaths.ErrorTestServer = filepath.Join(examplesRoot, "mcps", "error-test-server", "bin", "error-test-server")
-
-	t.Logf("Initialized MCP server paths:")
-	t.Logf("  - Bifrost Root: %s", mcpServerPaths.BifrostRoot)
-	t.Logf("  - Examples Root: %s", mcpServerPaths.ExamplesRoot)
-	t.Logf("  - Temperature: %s", mcpServerPaths.TemperatureServer)
-	t.Logf("  - GoTest: %s", mcpServerPaths.GoTestServer)
-	t.Logf("  - EdgeCase: %s", mcpServerPaths.EdgeCaseServer)
-	t.Logf("  - ParallelTest: %s", mcpServerPaths.ParallelTestServer)
-	t.Logf("  - ErrorTest: %s", mcpServerPaths.ErrorTestServer)
+	mcpServerPathsOnce.Do(func() {
+		bifrostRoot := GetBifrostRoot(t)
+		mcpServerPaths.BifrostRoot = bifrostRoot
+		mcpServerPaths.ExamplesRoot = filepath.Join(bifrostRoot, "..", "examples")
+	})
 }
 
 // =============================================================================
@@ -936,127 +917,81 @@ func GetSampleInProcessClientConfig() schemas.MCPClientConfig {
 	}
 }
 
-// GetTemperatureMCPClientConfig returns a STDIO client configuration for the temperature MCP server
-// located in examples/mcps/temperature. This requires the temperature server to be built first.
-// The path is relative to the bifrost root directory.
-func GetTemperatureMCPClientConfig(bifrostRoot string) schemas.MCPClientConfig {
-	// Use global path if available, otherwise fall back to parameter
-	serverPath := mcpServerPaths.TemperatureServer
-	if serverPath == "" {
-		serverPath = bifrostRoot + "/examples/mcps/temperature-server/dist/index.js"
+// hermeticSTDIOClientConfig returns a STDIO client backed by the current Go
+// test executable. TestMain dispatches the child process directly to the named
+// fixture, so ordinary package verification never needs Node, a prebuilt
+// example binary, a fixed port, or an external MCP service.
+func hermeticSTDIOClientConfig(fixture string) schemas.MCPClientConfig {
+	executable, err := os.Executable()
+	if err != nil {
+		// os.Args[0] remains executable by os/exec in the same environment and is
+		// a safe fallback for the test-only helper if the platform cannot resolve
+		// the canonical executable path.
+		executable = os.Args[0]
 	}
 
-	return schemas.MCPClientConfig{
-		ID:             "temperature-mcp-client",
-		Name:           "TemperatureMCPServer",
-		ConnectionType: schemas.MCPConnectionTypeSTDIO,
-		StdioConfig: &schemas.MCPStdioConfig{
-			Command: "node",
-			Args:    []string{serverPath},
-		},
+	config := schemas.MCPClientConfig{
+		ConnectionType:     schemas.MCPConnectionTypeSTDIO,
+		StdioConfig:        &schemas.MCPStdioConfig{Command: executable, Envs: []string{hermeticMCPFixtureEnv + "=" + fixture}},
 		ToolsToExecute:     []string{"*"},
 		ToolsToAutoExecute: []string{},
 	}
+
+	switch fixture {
+	case "test-tools":
+		config.ID = "test-tools-server-client"
+		config.Name = "testToolsServer"
+		config.IsCodeModeClient = true
+	case "temperature":
+		config.ID = "temperature-mcp-client"
+		config.Name = "TemperatureMCPServer"
+	case "go-test":
+		config.ID = "go-test-server"
+		config.Name = "GoTestServer"
+		config.IsCodeModeClient = true
+	case "edge-case":
+		config.ID = "edge-case-server"
+		config.Name = "EdgeCaseServer"
+		config.IsCodeModeClient = true
+	case "error":
+		config.ID = "error-test-server"
+		config.Name = "ErrorTestServer"
+		config.IsCodeModeClient = true
+	case "parallel":
+		config.ID = "parallel-test-server"
+		config.Name = "ParallelTestServer"
+		config.IsCodeModeClient = true
+	default:
+		panic(fmt.Sprintf("unknown hermetic MCP fixture %q", fixture))
+	}
+
+	return config
 }
 
-// GetGoTestServerConfig returns a STDIO client configuration for the go-test-server
-// located in examples/mcps/go-test-server. Provides tools for string manipulation,
-// JSON validation, UUID generation, hashing, and encoding/decoding.
-// The server must be built first using: go build -o bin/go-test-server
-func GetGoTestServerConfig(bifrostRoot string) schemas.MCPClientConfig {
-	// Use global path if available, otherwise fall back to parameter
-	serverPath := mcpServerPaths.GoTestServer
-	if serverPath == "" {
-		serverPath = bifrostRoot + "/../examples/mcps/go-test-server/bin/go-test-server"
-	}
-
-	return schemas.MCPClientConfig{
-		ID:             "go-test-server",
-		Name:           "GoTestServer",
-		ConnectionType: schemas.MCPConnectionTypeSTDIO,
-		StdioConfig: &schemas.MCPStdioConfig{
-			Command: serverPath,
-			Args:    []string{},
-		},
-		ToolsToExecute:     []string{"*"},
-		ToolsToAutoExecute: []string{},
-		IsCodeModeClient:   true, // CodeMode enabled for testing
-	}
+// GetTemperatureMCPClientConfig returns the hermetic temperature fixture.
+// bifrostRoot is retained for source compatibility with upstream tests.
+func GetTemperatureMCPClientConfig(_ string) schemas.MCPClientConfig {
+	return hermeticSTDIOClientConfig("temperature")
 }
 
-// GetEdgeCaseServerConfig returns a STDIO client configuration for the edge-case-server
-// located in examples/mcps/edge-case-server. Provides tools for testing edge cases
-// like unicode, binary data, large payloads, nested structures, null values, and special characters.
-// The server must be built first using: go build -o bin/edge-case-server
-func GetEdgeCaseServerConfig(bifrostRoot string) schemas.MCPClientConfig {
-	// Use global path if available, otherwise fall back to parameter
-	serverPath := mcpServerPaths.EdgeCaseServer
-	if serverPath == "" {
-		serverPath = bifrostRoot + "/../examples/mcps/edge-case-server/bin/edge-case-server"
-	}
-
-	return schemas.MCPClientConfig{
-		ID:             "edge-case-server",
-		Name:           "EdgeCaseServer",
-		ConnectionType: schemas.MCPConnectionTypeSTDIO,
-		StdioConfig: &schemas.MCPStdioConfig{
-			Command: serverPath,
-			Args:    []string{},
-		},
-		ToolsToExecute:     []string{"*"},
-		ToolsToAutoExecute: []string{},
-		IsCodeModeClient:   true, // CodeMode enabled for testing
-	}
+// GetGoTestServerConfig returns the hermetic Go tools fixture.
+func GetGoTestServerConfig(_ string) schemas.MCPClientConfig {
+	return hermeticSTDIOClientConfig("go-test")
 }
 
-// GetErrorTestServerConfig returns a STDIO client configuration for the error-test-server
-// located in examples/mcps/error-test-server. Provides tools for testing error scenarios
-// including timeouts, malformed JSON, various error types, intermittent failures, and memory intensive operations.
-// The server must be built first using: go build -o bin/error-test-server
-func GetErrorTestServerConfig(bifrostRoot string) schemas.MCPClientConfig {
-	// Use global path if available, otherwise fall back to parameter
-	serverPath := mcpServerPaths.ErrorTestServer
-	if serverPath == "" {
-		serverPath = bifrostRoot + "/../examples/mcps/error-test-server/bin/error-test-server"
-	}
-
-	return schemas.MCPClientConfig{
-		ID:             "error-test-server",
-		Name:           "ErrorTestServer",
-		ConnectionType: schemas.MCPConnectionTypeSTDIO,
-		StdioConfig: &schemas.MCPStdioConfig{
-			Command: serverPath,
-			Args:    []string{},
-		},
-		ToolsToExecute:     []string{"*"},
-		ToolsToAutoExecute: []string{},
-		IsCodeModeClient:   true, // CodeMode enabled for testing
-	}
+// GetEdgeCaseServerConfig returns the hermetic edge-case fixture.
+func GetEdgeCaseServerConfig(_ string) schemas.MCPClientConfig {
+	return hermeticSTDIOClientConfig("edge-case")
 }
 
-// GetParallelTestServerConfig returns a STDIO client configuration for the parallel-test-server
-// located in examples/mcps/parallel-test-server. Provides tools with different execution times
-// for testing parallel execution and timing behavior (fast, medium, slow, very slow operations).
-// The server must be built first using: go build -o bin/parallel-test-server
-func GetParallelTestServerConfig(bifrostRoot string) schemas.MCPClientConfig {
-	// Use global path if available, otherwise fall back to parameter
-	serverPath := mcpServerPaths.ParallelTestServer
-	if serverPath == "" {
-		serverPath = bifrostRoot + "/../examples/mcps/parallel-test-server/bin/parallel-test-server"
-	}
+// GetErrorTestServerConfig returns the hermetic error fixture.
+func GetErrorTestServerConfig(_ string) schemas.MCPClientConfig {
+	return hermeticSTDIOClientConfig("error")
+}
 
-	return schemas.MCPClientConfig{
-		ID:             "parallel-test-server",
-		Name:           "ParallelTestServer",
-		ConnectionType: schemas.MCPConnectionTypeSTDIO,
-		StdioConfig: &schemas.MCPStdioConfig{
-			Command: serverPath,
-			Args:    []string{},
-		},
-		ToolsToExecute:     []string{"*"},
-		ToolsToAutoExecute: []string{},
-		IsCodeModeClient:   true, // CodeMode enabled for testing
-	}
+// GetParallelTestServerConfig returns the hermetic timing fixture.
+func GetParallelTestServerConfig(_ string) schemas.MCPClientConfig {
+	return hermeticSTDIOClientConfig("parallel")
 }
 
 // GetBifrostRoot returns the bifrost root directory by walking up from the current directory
