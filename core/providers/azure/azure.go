@@ -43,9 +43,10 @@ type AzureProvider struct {
 	streamingClient *fasthttp.Client      // HTTP client for streaming API requests (no ReadTimeout; idle governed by NewIdleTimeoutReader)
 	networkConfig   schemas.NetworkConfig // Network configuration including extra headers
 
-	credentials         sync.Map // map of tenant ID:client ID to azcore.TokenCredential
-	sendBackRawRequest  bool     // Whether to include raw request in BifrostResponse
-	sendBackRawResponse bool     // Whether to include raw response in BifrostResponse
+	credentials          sync.Map // map of tenant ID:client ID to azcore.TokenCredential
+	sendBackRawRequest   bool     // Whether to include raw request in BifrostResponse
+	sendBackRawResponse  bool     // Whether to include raw response in BifrostResponse
+	customProviderConfig *schemas.CustomProviderConfig
 }
 
 func (p *AzureProvider) getOrCreateAuth(
@@ -190,18 +191,19 @@ func NewAzureProvider(config *schemas.ProviderConfig, logger schemas.Logger) (*A
 	client = providerUtils.ConfigureTLS(client, config.NetworkConfig, logger)
 	streamingClient := providerUtils.BuildStreamingClient(client)
 	return &AzureProvider{
-		logger:              logger,
-		client:              client,
-		streamingClient:     streamingClient,
-		networkConfig:       config.NetworkConfig,
-		sendBackRawRequest:  config.SendBackRawRequest,
-		sendBackRawResponse: config.SendBackRawResponse,
+		logger:               logger,
+		client:               client,
+		streamingClient:      streamingClient,
+		networkConfig:        config.NetworkConfig,
+		sendBackRawRequest:   config.SendBackRawRequest,
+		sendBackRawResponse:  config.SendBackRawResponse,
+		customProviderConfig: config.CustomProviderConfig,
 	}, nil
 }
 
 // GetProviderKey returns the provider identifier for Azure.
 func (provider *AzureProvider) GetProviderKey() schemas.ModelProvider {
-	return schemas.Azure
+	return providerUtils.GetProviderName(schemas.Azure, provider.customProviderConfig)
 }
 
 // listModelsByKey performs a list models request for a single key.

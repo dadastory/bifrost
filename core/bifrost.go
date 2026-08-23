@@ -5177,6 +5177,57 @@ func populateLatencyExtraFields(ctx *schemas.BifrostContext, resp *schemas.Bifro
 	}
 }
 
+func observePhysicalAttempt(
+	ctx *schemas.BifrostContext,
+	index int,
+	provider schemas.ModelProvider,
+	model string,
+	startedAt time.Time,
+	response *schemas.BifrostResponse,
+	bifrostErr *schemas.BifrostError,
+) *schemas.BifrostError {
+	observer, ok := ctx.Value(schemas.BifrostContextKeyAttemptObserver).(schemas.AttemptObserver)
+	if !ok || observer == nil {
+		return nil
+	}
+	outcome := "succeeded"
+	errorCode := ""
+	if bifrostErr != nil {
+		outcome = "failed"
+		errorCode = "provider_request_failed"
+	}
+	var usage *schemas.BifrostLLMUsage
+	providerID := ""
+	if response != nil {
+		if extra := response.GetExtraFields(); extra != nil {
+			providerID = extra.RoutingInfo.Key
+		}
+		switch {
+		case response.ChatResponse != nil:
+			usage = response.ChatResponse.Usage
+		case response.ResponsesResponse != nil && response.ResponsesResponse.Usage != nil:
+			usage = response.ResponsesResponse.Usage.ToBifrostLLMUsage()
+		case response.EmbeddingResponse != nil:
+			usage = response.EmbeddingResponse.Usage
+		case response.TextCompletionResponse != nil:
+			usage = response.TextCompletionResponse.Usage
+		}
+	}
+	if providerID == "" && bifrostErr != nil {
+		providerID = bifrostErr.ExtraFields.RoutingInfo.Key
+	}
+	if err := observer.ObserveAttempt(ctx, schemas.AttemptObservation{
+		Index: index, Provider: provider, ProviderID: providerID, Model: model, Outcome: outcome,
+		Usage: usage, Latency: time.Since(startedAt), ErrorCode: errorCode,
+	}); err != nil {
+		result := newBifrostErrorFromMsg("request lifecycle accounting failed")
+		allowFallbacks := false
+		result.AllowFallbacks = &allowFallbacks
+		return result
+	}
+	return nil
+}
+
 // handleRequest handles the request to the provider based on the request type
 // It handles plugin hooks, request validation, response processing, and fallback providers.
 // If the primary provider fails, it will try each fallback provider in order until one succeeds.
@@ -5232,7 +5283,11 @@ func (bifrost *Bifrost) handleRequest(ctx *schemas.BifrostContext, req *schemas.
 
 	bifrost.logger.Debug("primary provider %s with model %s and %d fallbacks", provider, model, len(fallbacks))
 
+	primaryStartedAt := time.Now()
 	primaryResult, primaryErr := bifrost.tryRequest(ctx, req)
+	if observationErr := observePhysicalAttempt(ctx, 0, provider, model, primaryStartedAt, primaryResult, primaryErr); observationErr != nil {
+		return nil, observationErr
+	}
 	if primaryErr != nil {
 		if primaryErr.Error != nil {
 			bifrost.logger.Debug("primary provider %s with model %s returned error: %s", provider, model, primaryErr.Error.Message)
@@ -5288,7 +5343,12 @@ func (bifrost *Bifrost) handleRequest(ctx *schemas.BifrostContext, req *schemas.
 		}
 
 		// Try the fallback provider
+		fallbackStartedAt := time.Now()
 		result, fallbackErr := bifrost.tryRequest(ctx, fallbackReq)
+		if observationErr := observePhysicalAttempt(ctx, i+1, fallback.Provider, fallback.Model, fallbackStartedAt, result, fallbackErr); observationErr != nil {
+			tracer.EndSpan(handle, schemas.SpanStatusError, "request lifecycle accounting failed")
+			return nil, observationErr
+		}
 		// Layer on Primary/IsFallback — the per-attempt code populates only
 		// attempt-level RoutingInfo (Provider/Model/Key/ResolvedKeyAlias);
 		// fallback-relative signals belong to the orchestrator scope.
@@ -5369,7 +5429,13 @@ func (bifrost *Bifrost) handleStreamRequest(ctx *schemas.BifrostContext, req *sc
 
 	bifrost.logger.Debug("primary provider %s with model %s and %d fallbacks", provider, model, len(fallbacks))
 
+	primaryStartedAt := time.Now()
 	primaryResult, primaryErr := bifrost.tryStreamRequest(ctx, req)
+	if primaryErr != nil {
+		if observationErr := observePhysicalAttempt(ctx, 0, provider, model, primaryStartedAt, nil, primaryErr); observationErr != nil {
+			return nil, observationErr
+		}
+	}
 	if primaryErr != nil {
 		if primaryErr.Error != nil {
 			bifrost.logger.Debug("primary provider %s with model %s returned error: %s", provider, model, primaryErr.Error.Message)
@@ -5420,7 +5486,14 @@ func (bifrost *Bifrost) handleStreamRequest(ctx *schemas.BifrostContext, req *sc
 		}
 
 		// Try the fallback provider
+		fallbackStartedAt := time.Now()
 		result, fallbackErr := bifrost.tryStreamRequest(ctx, fallbackReq)
+		if fallbackErr != nil {
+			if observationErr := observePhysicalAttempt(ctx, i+1, fallback.Provider, fallback.Model, fallbackStartedAt, nil, fallbackErr); observationErr != nil {
+				tracer.EndSpan(handle, schemas.SpanStatusError, "request lifecycle accounting failed")
+				return nil, observationErr
+			}
+		}
 		// Layer on Primary/IsFallback on errors. For the success case the
 		// result is a chan of stream chunks emitted asynchronously — those
 		// chunks already carry per-attempt RoutingInfo populated upstream,

@@ -80,8 +80,16 @@ var SupportedBaseProviders = []ModelProvider{
 	Anthropic,
 	Bedrock,
 	Cohere,
+	Azure,
+	DeepSeek,
 	Gemini,
+	Groq,
+	Mistral,
+	Ollama,
 	OpenAI,
+	OpenRouter,
+	VLLM,
+	XAI,
 	HuggingFace,
 	Replicate,
 }
@@ -232,13 +240,14 @@ const (
 
 // BifrostContextKeyRequestType is a context key for the request type.
 const (
-	BifrostContextKeySessionToken      BifrostContextKey = "bifrost-session-token" // string (session token for authentication - set by auth middleware)
-	BifrostContextKeyVirtualKey        BifrostContextKey = "x-bf-vk"               // string
-	BifrostContextKeyAPIKeyName        BifrostContextKey = "x-bf-api-key"          // string (explicit key name selection)
-	BifrostContextKeyAPIKeyID          BifrostContextKey = "x-bf-api-key-id"       // string (explicit key ID selection, takes priority over name)
-	BifrostContextKeyDirectKey         BifrostContextKey = "x-bf-direct-key"       // schemas.Key (raw key supplied via x-bf-direct-key: true header; bypasses registered key pool)
-	BifrostContextKeyRequestID         BifrostContextKey = "request-id"            // string
-	BifrostContextKeyFallbackRequestID BifrostContextKey = "fallback-request-id"   // string
+	BifrostContextKeySessionToken      BifrostContextKey = "bifrost-session-token"    // string (session token for authentication - set by auth middleware)
+	BifrostContextKeyVirtualKey        BifrostContextKey = "x-bf-vk"                  // string
+	BifrostContextKeyAPIKeyName        BifrostContextKey = "x-bf-api-key"             // string (explicit key name selection)
+	BifrostContextKeyAPIKeyID          BifrostContextKey = "x-bf-api-key-id"          // string (explicit key ID selection, takes priority over name)
+	BifrostContextKeyDirectKey         BifrostContextKey = "x-bf-direct-key"          // schemas.Key (raw key supplied via x-bf-direct-key: true header; bypasses registered key pool)
+	BifrostContextKeyRequestID         BifrostContextKey = "request-id"               // string
+	BifrostContextKeyFallbackRequestID BifrostContextKey = "fallback-request-id"      // string
+	BifrostContextKeyAttemptObserver   BifrostContextKey = "bifrost-attempt-observer" // AttemptObserver supplied by an embedding host
 
 	// NOTE: []string is used for both keys, and by default all clients/tools are included (when nil).
 	// If "*" is present, all clients/tools are included, and [] means no clients/tools are included.

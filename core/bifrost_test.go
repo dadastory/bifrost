@@ -618,6 +618,40 @@ func TestHandleProviderRequest_OCROperationNotAllowed(t *testing.T) {
 	}
 }
 
+func TestAdmittedCustomBaseProvidersPreserveRuntimeIdentity(t *testing.T) {
+	t.Parallel()
+	baseProviders := []schemas.ModelProvider{
+		schemas.Azure,
+		schemas.DeepSeek,
+		schemas.Groq,
+		schemas.Mistral,
+		schemas.Ollama,
+		schemas.OpenRouter,
+		schemas.VLLM,
+		schemas.XAI,
+	}
+	for _, baseProvider := range baseProviders {
+		baseProvider := baseProvider
+		t.Run(string(baseProvider), func(t *testing.T) {
+			t.Parallel()
+			runtimeProvider := schemas.ModelProvider("flashyun-test-" + string(baseProvider))
+			provider, err := (&Bifrost{logger: NewDefaultLogger(schemas.LogLevelError)}).createBaseProvider(
+				runtimeProvider,
+				&schemas.ProviderConfig{
+					NetworkConfig:        schemas.NetworkConfig{BaseURL: "http://127.0.0.1:1", AllowPrivateNetwork: true},
+					CustomProviderConfig: &schemas.CustomProviderConfig{BaseProviderType: baseProvider},
+				},
+			)
+			if err != nil {
+				t.Fatalf("create custom %s provider: %v", baseProvider, err)
+			}
+			if provider.GetProviderKey() != runtimeProvider {
+				t.Fatalf("expected runtime provider %q, got %q", runtimeProvider, provider.GetProviderKey())
+			}
+		})
+	}
+}
+
 // Test that transientServerStatusCodes are properly defined.
 // These are upstream-side failures unrelated to the credential — the same key is retried.
 func TestTransientServerStatusCodes(t *testing.T) {
