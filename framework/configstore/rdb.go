@@ -314,7 +314,21 @@ func (s *RDBConfigStore) UpdateClientConfig(ctx context.Context, config *ClientC
 		if err := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&tables.TableClientConfig{}).Error; err != nil {
 			return err
 		}
-		return tx.Create(&dbConfig).Error
+		if err := tx.Create(&dbConfig).Error; err != nil {
+			return err
+		}
+		// MCPToolSyncInterval carries `gorm:"default:10"`, and Create omits a
+		// zero-valued column so the database substitutes that default. 0 is a
+		// legitimate value here (the built-in default), so force it through
+		// explicitly. Scoped to this one column so no other defaulted field
+		// changes behavior; the table holds a single row, hence the global
+		// update mirroring the Delete above.
+		if config.MCPToolSyncInterval == 0 {
+			if err := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Model(&tables.TableClientConfig{}).Update("mcp_tool_sync_interval", 0).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -1664,6 +1678,11 @@ func (s *RDBConfigStore) GetMCPConfig(ctx context.Context) (*schemas.MCPConfig, 
 	return &schemas.MCPConfig{
 		ClientConfigs:     clientConfigs,
 		ToolManagerConfig: &toolManagerConfig,
+		// The global tool sync interval is stored in minutes on the client
+		// config row. Without carrying it here, a boot with no mcp section in
+		// config.json would hand bifrost.Init a zero and the checkers would
+		// silently fall back to the built-in default.
+		ToolSyncInterval: time.Duration(clientConfig.MCPToolSyncInterval) * time.Minute,
 	}, nil
 }
 
@@ -2398,6 +2417,9 @@ func (s *RDBConfigStore) UpdateMCPClientConfig(ctx context.Context, id string, c
 		// Connection info (ConnectionType, ConnectionString, StdioConfig) is read-only and should not be modified via API
 		if clientConfigCopy.ToolExecutionTimeout < 0 {
 			return fmt.Errorf("tool_execution_timeout must be non-negative, got %d", clientConfigCopy.ToolExecutionTimeout)
+		}
+		if clientConfigCopy.ToolSyncInterval < 0 {
+			return fmt.Errorf("tool_sync_interval must be non-negative, got %d", clientConfigCopy.ToolSyncInterval)
 		}
 
 		updates := map[string]interface{}{
@@ -5405,6 +5427,9 @@ func (s *RDBConfigStore) UpdateRoutingRule(ctx context.Context, rule *tables.Tab
 
 		targets := rule.Targets
 		rule.Targets = nil
+		// created_at is immutable: Save writes every column, so a caller passing a rule it
+		// didn't read from the DB would otherwise zero it out. Always keep the persisted value.
+		rule.CreatedAt = existing.CreatedAt
 		if err := tx.Omit("Targets").Save(rule).Error; err != nil {
 			return err
 		}
@@ -5498,6 +5523,10 @@ func (s *RDBConfigStore) SyncRoutingRules(ctx context.Context, toAdd []tables.Ta
 			}
 			targets := rule.Targets
 			rule.Targets = nil
+			// Rules in toUpdate come from config.json, which carries no created_at; GORM's Save
+			// selects every column, so an unset CreatedAt would overwrite the original insert
+			// timestamp with the zero time. Carry the persisted value forward.
+			rule.CreatedAt = existing.CreatedAt
 			if err := tx.Omit("Targets").Save(rule).Error; err != nil {
 				return err
 			}
