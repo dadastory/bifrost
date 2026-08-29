@@ -1,6 +1,7 @@
 package datasheet
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -61,6 +62,7 @@ type Store struct {
 	baseModelIndex         map[string]string                              // model → canonical base name
 	supportedResponseTypes map[string][]string                            // model → [chat_completion, responses, …]
 	supportedParams        map[string][]string                            // model → [temperature, top_p, …]
+	modelParametersData    map[string]json.RawMessage                     // model → validated official capability JSON
 
 	// onModelParametersApplied fires after a model-parameters reload lands, so
 	// caches built from the previous sheet can be dropped.
@@ -100,6 +102,7 @@ func New(configStore configstore.ConfigStore, logger schemas.Logger, cfg Config)
 		baseModelIndex:         make(map[string]string),
 		supportedResponseTypes: make(map[string][]string),
 		supportedParams:        make(map[string][]string),
+		modelParametersData:    make(map[string]json.RawMessage),
 		datasheetByProvider:    make(map[schemas.ModelProvider][]string),
 		deprecatedByProvider:   make(map[schemas.ModelProvider][]string),
 		url:                    cfg.URL,
@@ -443,6 +446,7 @@ func NewTestStore(baseModelIndex map[string]string) *Store {
 		baseModelIndex:         baseModelIndex,
 		supportedResponseTypes: make(map[string][]string),
 		supportedParams:        make(map[string][]string),
+		modelParametersData:    make(map[string]json.RawMessage),
 		datasheetByProvider:    make(map[schemas.ModelProvider][]string),
 		deprecatedByProvider:   make(map[schemas.ModelProvider][]string),
 	}

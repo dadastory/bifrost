@@ -7,9 +7,6 @@ import (
 	"testing"
 
 	"github.com/maximhq/bifrost/core/schemas"
-	"github.com/maximhq/bifrost/framework/modelcatalog/datasheet"
-	"github.com/maximhq/bifrost/framework/modelcatalog/keyconfig"
-	"github.com/maximhq/bifrost/framework/modelcatalog/live"
 )
 
 func modelInfoCatalog(t *testing.T) *ModelCatalog {
@@ -44,31 +41,29 @@ func modelInfoCatalog(t *testing.T) *ModelCatalog {
 	paramsPath := filepath.Join(filepath.Dir(pricingPath), "params.json")
 	paramsJSON := []byte(`{
 		"claude-opus-5": {
+			"provider": "anthropic",
 			"mode": "chat",
-			"model_parameters": [{"id": "temperature"}, {"id": "top_p"}]
+			"supports_reasoning": true,
+			"model_parameters": [
+				{"id": "temperature"},
+				{"id": "top_p"},
+				{"id": "reasoning_effort", "default": "medium", "options": [
+					{"label": "Low", "value": "low"},
+					{"label": "Medium", "value": "medium"},
+					{"label": "High", "value": "high"}
+				]}
+			]
 		}
 	}`)
 	if err := os.WriteFile(paramsPath, paramsJSON, 0o600); err != nil {
 		t.Fatalf("write model-parameters testdata: %v", err)
 	}
 
-	ds := datasheet.New(nil, nil, datasheet.Config{
-		URL:                "file://" + pricingPath,
-		ModelParametersURL: "file://" + paramsPath,
-	})
-	if err := ds.LoadFromURLIntoMemory(t.Context()); err != nil {
-		t.Fatalf("load pricing testdata: %v", err)
+	pricingURL, paramsURL := "file://"+pricingPath, "file://"+paramsPath
+	mc := NewInMemory(&Config{PricingURL: &pricingURL, ModelParametersURL: &paramsURL}, nil)
+	if err := mc.RefreshDatasheets(t.Context()); err != nil {
+		t.Fatalf("refresh in-memory datasheets: %v", err)
 	}
-	if err := ds.LoadModelParamsFromURLIntoMemory(t.Context()); err != nil {
-		t.Fatalf("load model-parameters testdata: %v", err)
-	}
-	mc := &ModelCatalog{
-		datasheet: ds,
-		live:      live.New(nil),
-		keyconf:   keyconfig.New(nil),
-		done:      make(chan struct{}),
-	}
-	mc.initCaches()
 	return mc
 }
 
@@ -119,6 +114,27 @@ func TestGetModelInfoReportsDeprecation(t *testing.T) {
 	}
 	if !info.IsDeprecated {
 		t.Error("IsDeprecated = false, want true")
+	}
+}
+
+func TestGetModelInfoMapsOfficialReasoningOptionsFromModelParameters(t *testing.T) {
+	mc := modelInfoCatalog(t)
+	if capabilities := mc.GetModelCapabilities(schemas.Anthropic, "claude-opus-5"); capabilities == nil {
+		t.Fatal("GetModelCapabilities = nil, want official model-parameters record")
+	}
+
+	info := mc.GetModelInfo(schemas.Anthropic, "claude-opus-5")
+	if info == nil {
+		t.Fatal("GetModelInfo = nil, want populated model")
+	}
+	if info.Reasoning == nil {
+		t.Fatal("Reasoning = nil, want official model-parameters reasoning metadata")
+	}
+	if !slices.Equal(info.Reasoning.SupportedEfforts, []string{"low", "medium", "high"}) {
+		t.Fatalf("SupportedEfforts = %v, want low/medium/high", info.Reasoning.SupportedEfforts)
+	}
+	if info.Reasoning.DefaultEffort == nil || *info.Reasoning.DefaultEffort != "medium" {
+		t.Fatalf("DefaultEffort = %v, want medium", info.Reasoning.DefaultEffort)
 	}
 }
 

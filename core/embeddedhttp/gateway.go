@@ -39,6 +39,7 @@ const (
 	OperationResponses       Operation = "responses"
 	OperationEmbeddings      Operation = "embeddings"
 	OperationMessages        Operation = "messages"
+	OperationCountTokens     Operation = "count_tokens"
 )
 
 type Outcome string
@@ -163,6 +164,10 @@ type Client interface {
 	EmbeddingRequest(*schemas.BifrostContext, *schemas.BifrostEmbeddingRequest) (*schemas.BifrostEmbeddingResponse, *schemas.BifrostError)
 }
 
+type countTokensClient interface {
+	CountTokensRequest(*schemas.BifrostContext, *schemas.BifrostResponsesRequest) (*schemas.BifrostCountTokensResponse, *schemas.BifrostError)
+}
+
 type Config struct {
 	Client              Client
 	Authenticate        func(context.Context, Credential) (Identity, error)
@@ -220,6 +225,8 @@ func (gateway *Gateway) handle(ctx *fasthttp.RequestCtx) {
 		gateway.handleOpenAIEmbeddings(ctx)
 	case ctx.IsPost() && string(ctx.Path()) == "/anthropic/v1/messages":
 		gateway.handleAnthropicMessages(ctx)
+	case ctx.IsPost() && string(ctx.Path()) == "/anthropic/v1/messages/count_tokens":
+		gateway.handleAnthropicCountTokens(ctx)
 	default:
 		writeError(ctx, fasthttp.StatusNotFound, "route_not_found", "route not found")
 	}
@@ -604,6 +611,57 @@ func (gateway *Gateway) handleAnthropicMessages(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	writeJSON(ctx, fasthttp.StatusOK, anthropic.ToAnthropicResponsesResponse(bifrostContext, response))
+}
+
+func (gateway *Gateway) handleAnthropicCountTokens(ctx *fasthttp.RequestCtx) {
+	requestContext, identity, ok := gateway.authenticate(ctx)
+	if !ok {
+		return
+	}
+	var wireRequest anthropic.AnthropicMessageRequest
+	if err := json.Unmarshal(ctx.PostBody(), &wireRequest); err != nil || wireRequest.Model == "" {
+		writeError(ctx, fasthttp.StatusBadRequest, "invalid_request", "request is invalid")
+		return
+	}
+	prepared, ok := gateway.prepare(ctx, requestContext, identity, Request{
+		Protocol: ProtocolAnthropic, Operation: OperationCountTokens, Alias: wireRequest.Model,
+	})
+	if !ok {
+		return
+	}
+	client, ok := gateway.config.Client.(countTokensClient)
+	if !ok {
+		if !gateway.settleOrError(ctx, requestContext, prepared, OutcomeFailed, nil, "operation_unavailable") {
+			return
+		}
+		writeError(ctx, fasthttp.StatusNotImplemented, "operation_unavailable", "token counting is unavailable")
+		return
+	}
+	bifrostContext := gateway.newBifrostContext(requestContext, prepared)
+	bifrostRequest := wireRequest.ToBifrostResponsesRequest(bifrostContext)
+	bifrostRequest.Provider = prepared.Provider
+	bifrostRequest.Model = prepared.Model
+	bifrostRequest.Fallbacks = prepared.Fallbacks
+	response, bifrostErr := client.CountTokensRequest(bifrostContext, bifrostRequest)
+	if bifrostErr != nil {
+		if !gateway.settleOrError(ctx, requestContext, resolvedPrepared(bifrostContext, prepared), OutcomeFailed, nil, "provider_request_failed") {
+			return
+		}
+		writeError(ctx, providerStatusCode(bifrostErr), "provider_request_failed", "model request failed")
+		return
+	}
+	if response == nil {
+		if !gateway.settleOrError(ctx, requestContext, resolvedPrepared(bifrostContext, prepared), OutcomeFailed, nil, "empty_provider_response") {
+			return
+		}
+		writeError(ctx, fasthttp.StatusBadGateway, "provider_request_failed", "model request failed")
+		return
+	}
+	usage := &schemas.BifrostLLMUsage{PromptTokens: response.InputTokens, TotalTokens: response.InputTokens}
+	if !gateway.settleOrError(ctx, requestContext, resolvedPrepared(bifrostContext, prepared), OutcomeSucceeded, usage, "") {
+		return
+	}
+	writeJSON(ctx, fasthttp.StatusOK, anthropic.ToAnthropicCountTokensResponse(response))
 }
 
 func (gateway *Gateway) handleOpenAIChatStream(ctx *fasthttp.RequestCtx, bifrostContext *schemas.BifrostContext, request *schemas.BifrostChatRequest, prepared PreparedRequest, cancelProvider context.CancelFunc) {

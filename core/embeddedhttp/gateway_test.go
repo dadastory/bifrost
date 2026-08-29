@@ -21,6 +21,13 @@ type fakeClient struct {
 	responsesStream  chan *schemas.BifrostStreamChunk
 	onChat           func(*schemas.BifrostContext, *schemas.BifrostChatRequest)
 	onChatStream     func(*schemas.BifrostContext)
+	countRequest     *schemas.BifrostResponsesRequest
+}
+
+func (client *fakeClient) CountTokensRequest(_ *schemas.BifrostContext, request *schemas.BifrostResponsesRequest) (*schemas.BifrostCountTokensResponse, *schemas.BifrostError) {
+	client.countRequest = request
+	total := 7
+	return &schemas.BifrostCountTokensResponse{Model: request.Model, InputTokens: total, TotalTokens: &total}, nil
 }
 
 func (client *fakeClient) ChatCompletionRequest(ctx *schemas.BifrostContext, request *schemas.BifrostChatRequest) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
@@ -166,6 +173,48 @@ func TestGatewayDoesNotExposeBifrostControlSubsystems(t *testing.T) {
 	response := perform(gateway.Handler(), fasthttp.MethodGet, "/health", "", "")
 	require.Equal(t, fasthttp.StatusNoContent, response.StatusCode())
 	fasthttp.ReleaseResponse(response)
+}
+
+func TestGatewayAdaptsAnthropicCountTokensThroughTheScopedBifrostClient(t *testing.T) {
+	t.Parallel()
+
+	client := &fakeClient{}
+	var preparedRequest Request
+	settled := make(chan Settlement, 1)
+	gateway, err := New(Config{
+		Client: client,
+		Authenticate: func(_ context.Context, credential Credential) (Identity, error) {
+			require.Equal(t, "Bearer agent-run-capability", credential.Authorization)
+			return Identity{ScopeKind: "user", ScopeID: "user-1", CredentialID: "credential-1"}, nil
+		},
+		Prepare: func(_ context.Context, _ Identity, request Request) (PreparedRequest, error) {
+			preparedRequest = request
+			return PreparedRequest{ReservationID: "reservation-count", Provider: schemas.OpenAI, Model: "provider-model"}, nil
+		},
+		Settle: func(_ context.Context, settlement Settlement) error {
+			settled <- settlement
+			return nil
+		},
+	})
+	require.NoError(t, err)
+
+	response := performWithHeaders(gateway.Handler(), fasthttp.MethodPost, "/anthropic/v1/messages/count_tokens",
+		`{"model":"assistant","messages":[{"role":"user","content":"hello"}]}`,
+		"", map[string]string{"x-api-key": "agent-run-capability", "anthropic-version": "2023-06-01"})
+	require.Equal(t, fasthttp.StatusOK, response.StatusCode())
+	require.JSONEq(t, `{"input_tokens":7}`, string(response.Body()))
+	fasthttp.ReleaseResponse(response)
+
+	require.Equal(t, ProtocolAnthropic, preparedRequest.Protocol)
+	require.Equal(t, OperationCountTokens, preparedRequest.Operation)
+	require.Equal(t, "assistant", preparedRequest.Alias)
+	require.NotNil(t, client.countRequest)
+	require.Equal(t, schemas.OpenAI, client.countRequest.Provider)
+	require.Equal(t, "provider-model", client.countRequest.Model)
+	result := <-settled
+	require.Equal(t, OutcomeSucceeded, result.Outcome)
+	require.Equal(t, OperationCountTokens, result.Operation)
+	require.Equal(t, 7, result.Usage.PromptTokens)
 }
 
 func TestGatewayHealthFailsClosedWhenTheHostAuthorityIsUnavailable(t *testing.T) {

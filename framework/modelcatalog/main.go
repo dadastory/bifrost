@@ -662,12 +662,56 @@ func NewTestCatalog(baseModelIndex map[string]string) *ModelCatalog {
 // LoadFromURLIntoMemory) in a ModelCatalog, so tests in other packages can
 // exercise real pricing/cost computation without reaching the network.
 func NewTestCatalogWithDatasheet(ds *datasheet.Store) *ModelCatalog {
+	return newInMemoryCatalog(ds, nil)
+}
+
+// NewInMemory constructs a model catalog whose lifecycle and refresh cadence
+// are owned by the embedding application. It starts no goroutines, opens no
+// config store, and does not install a process-global provider resolver.
+// Embedders call RefreshDatasheets from their durable scheduler.
+func NewInMemory(config *Config, logger schemas.Logger) *ModelCatalog {
+	pricingURL := DefaultPricingURL
+	modelParametersURL := DefaultModelParametersURL
+	if config != nil {
+		if config.PricingURL != nil && *config.PricingURL != "" {
+			pricingURL = *config.PricingURL
+		}
+		if config.ModelParametersURL != nil && *config.ModelParametersURL != "" {
+			modelParametersURL = *config.ModelParametersURL
+		}
+	}
+	return newInMemoryCatalog(datasheet.New(nil, logger, datasheet.Config{
+		URL: pricingURL, ModelParametersURL: modelParametersURL,
+	}), logger)
+}
+
+func newInMemoryCatalog(ds *datasheet.Store, logger schemas.Logger) *ModelCatalog {
 	mc := &ModelCatalog{
 		datasheet: ds,
-		live:      live.New(nil),
-		keyconf:   keyconfig.New(nil),
+		live:      live.New(logger),
+		keyconf:   keyconfig.New(logger),
+		logger:    logger,
 		done:      make(chan struct{}),
 	}
 	mc.initCaches()
+	mc.loadCapabilities = mc.datasheetCapabilityLoader
+	ds.SetOnModelParametersApplied(mc.capabilities.Flush)
 	return mc
+}
+
+// RefreshDatasheets updates the official pricing and model-parameter sheets in
+// memory. A failed sheet keeps its own last known good snapshot. This method
+// creates no scheduler or background worker.
+func (mc *ModelCatalog) RefreshDatasheets(ctx context.Context) error {
+	if mc == nil || mc.datasheet == nil {
+		return fmt.Errorf("model catalog is unavailable")
+	}
+	if err := mc.datasheet.LoadFromURLIntoMemory(ctx); err != nil {
+		return fmt.Errorf("refresh pricing datasheet: %w", err)
+	}
+	if err := mc.datasheet.LoadModelParamsFromURLIntoMemory(ctx); err != nil {
+		return fmt.Errorf("refresh model-parameters datasheet: %w", err)
+	}
+	mc.datasheet.MarkSynced(time.Now().UTC())
+	return nil
 }

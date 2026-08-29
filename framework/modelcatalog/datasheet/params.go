@@ -141,7 +141,7 @@ func (s *Store) loadModelParametersFromURL(ctx context.Context) (map[string]json
 		if err != nil {
 			return nil, fmt.Errorf("failed to download model parameters data: %w", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("failed to download model parameters data: HTTP %d", resp.StatusCode)
 		}
@@ -173,6 +173,7 @@ func (s *Store) loadModelParametersFromURL(ctx context.Context) (map[string]json
 func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int {
 	newResponseTypes := make(map[string][]string, len(paramsData))
 	newParamsIndex := make(map[string][]string, len(paramsData))
+	newModelParametersData := make(map[string]json.RawMessage, len(paramsData))
 	applied := 0
 
 	for model, rawData := range paramsData {
@@ -191,6 +192,7 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 		// feed of empty rows clear the capability cache with nothing to refill it.
 		if !IsEmptyModelCapabilities(&caps) {
 			applied++
+			newModelParametersData[model] = slices.Clone(rawData)
 		}
 
 		outputs := make([]string, 0, len(caps.SupportedEndpoints))
@@ -247,6 +249,7 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 	s.mu.Lock()
 	s.supportedResponseTypes = newResponseTypes
 	s.supportedParams = newParamsIndex
+	s.modelParametersData = newModelParametersData
 	s.mu.Unlock()
 
 	// Anything cached against the previous sheet — records and "no such model"
@@ -280,10 +283,30 @@ func (s *Store) SetOnModelParametersApplied(fn func()) {
 // store failure returns an error instead, which keeps the caller from caching
 // "no capabilities" for a model whose row exists but was unreachable.
 func (s *Store) LoadModelCapabilities(ctx context.Context, provider schemas.ModelProvider, model string) (*schemas.ModelCapabilities, error) {
-	if s.configStore == nil || model == "" {
+	if model == "" {
 		return nil, nil
 	}
 	candidates := s.modelParameterCandidates(model)
+	for _, candidate := range candidates {
+		s.mu.RLock()
+		raw, ok := s.modelParametersData[candidate]
+		raw = slices.Clone(raw)
+		s.mu.RUnlock()
+		if !ok {
+			continue
+		}
+		rowProvider := gjson.GetBytes(raw, "provider").String()
+		if rowProvider != "" && normalizeProvider(rowProvider) != string(provider) {
+			continue
+		}
+		var caps schemas.ModelCapabilities
+		if err := json.Unmarshal(raw, &caps); err == nil && !IsEmptyModelCapabilities(&caps) {
+			return &caps, nil
+		}
+	}
+	if s.configStore == nil {
+		return nil, nil
+	}
 	for _, candidate := range candidates {
 		row, err := s.configStore.GetModelParametersByModel(ctx, candidate)
 		if err != nil {

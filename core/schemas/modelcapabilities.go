@@ -1,5 +1,7 @@
 package schemas
 
+import "encoding/json"
+
 // ModelCapabilities is the per-(model, provider) capability record sourced from
 // the bifrost datasheet (https://getbifrost.ai/datasheet). It is the single
 // source of truth for behaviour the runtime previously hard-coded — model limits
@@ -236,11 +238,21 @@ type ModelCapabilities struct {
 }
 
 // ModelParameterDescriptor is one entry of the datasheet's model_parameters
-// array. Only ID is modelled: the remaining keys (label, helpText, type,
-// default, range) describe how the prompt playground renders the control and
-// are served to the UI straight from the stored row.
+// array. ID supports the request-parameter allowlist; Default and Options are
+// retained for provider-neutral capability metadata such as reasoning effort.
+// Presentation-only fields remain in the raw datasheet row and are not copied
+// into the runtime schema.
 type ModelParameterDescriptor struct {
-	ID string `json:"id"`
+	ID      string                 `json:"id"`
+	Default json.RawMessage        `json:"default,omitempty"`
+	Options []ModelParameterOption `json:"options,omitempty"`
+}
+
+// ModelParameterOption preserves the provider-neutral option value from the
+// official model-parameters datasheet. Values are raw JSON because most
+// controls use strings while numeric and boolean controls also exist.
+type ModelParameterOption struct {
+	Value json.RawMessage `json:"value"`
 }
 
 // EffortControl carries a provider package's name-based effort fallback into

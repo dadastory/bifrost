@@ -1,6 +1,7 @@
 package modelcatalog
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -39,7 +40,49 @@ func (mc *ModelCatalog) GetModelInfo(provider schemas.ModelProvider, model strin
 	if params := mc.datasheet.GetSupportedParameters(model); len(params) > 0 {
 		info.SupportedParameters = params
 	}
+	applyModelCapabilityInfo(info, mc.GetModelCapabilities(provider, model))
 	return info
+}
+
+func applyModelCapabilityInfo(model *schemas.Model, capabilities *schemas.ModelCapabilities) {
+	if model == nil || capabilities == nil || model.Reasoning != nil {
+		return
+	}
+	efforts := slices.Clone(capabilities.ReasoningEffortLevels)
+	var defaultEffort *string
+	for _, parameter := range capabilities.ModelParameters {
+		if parameter.ID != "reasoning_effort" {
+			continue
+		}
+		if len(efforts) == 0 {
+			for _, option := range parameter.Options {
+				var value string
+				if json.Unmarshal(option.Value, &value) == nil && value != "" && !slices.Contains(efforts, value) {
+					efforts = append(efforts, value)
+				}
+			}
+		}
+		var value string
+		if json.Unmarshal(parameter.Default, &value) == nil && value != "" {
+			defaultEffort = &value
+		}
+		break
+	}
+	reasoningSupported := capabilities.SupportsReasoning != nil && *capabilities.SupportsReasoning ||
+		capabilities.SupportsReasoningEffort != nil && *capabilities.SupportsReasoningEffort || len(efforts) > 0
+	if !reasoningSupported {
+		return
+	}
+	reasoning := &schemas.ModelReasoning{SupportedEfforts: efforts, DefaultEffort: defaultEffort}
+	if capabilities.ReasoningRequired != nil {
+		reasoning.Mandatory = new(*capabilities.ReasoningRequired)
+	} else if capabilities.AlwaysReasoning != nil {
+		reasoning.Mandatory = new(*capabilities.AlwaysReasoning)
+	}
+	if capabilities.AlwaysReasoning != nil {
+		reasoning.DefaultEnabled = new(*capabilities.AlwaysReasoning)
+	}
+	model.Reasoning = reasoning
 }
 
 // ApplyModelInfo merges catalog metadata from entry into model, filling only
