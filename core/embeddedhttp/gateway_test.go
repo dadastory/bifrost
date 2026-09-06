@@ -159,6 +159,26 @@ func TestGatewayReplacesUnsafeRequestIdentity(t *testing.T) {
 	fasthttp.ReleaseResponse(response)
 }
 
+func TestGatewayPassesThePrivateAssistantRoutingContextToTheHost(t *testing.T) {
+	t.Parallel()
+
+	var received Credential
+	gateway, err := New(Config{
+		Authenticate: func(_ context.Context, credential Credential) (Identity, error) {
+			received = credential
+			return Identity{ScopeKind: "user", ScopeID: "user-1"}, nil
+		},
+		ListModels: func(context.Context, Identity) ([]Model, error) { return nil, nil },
+	})
+	require.NoError(t, err)
+	response := performWithHeaders(gateway.Handler(), fasthttp.MethodGet, "/anthropic/v1/models", "", "Bearer internal-placeholder",
+		map[string]string{"X-FlashYun-Assistant-Context": "signed-routing-context"})
+	require.Equal(t, fasthttp.StatusOK, response.StatusCode())
+	require.Equal(t, "Bearer internal-placeholder", received.Authorization)
+	require.Equal(t, "signed-routing-context", received.AssistantContext)
+	fasthttp.ReleaseResponse(response)
+}
+
 func TestGatewayDoesNotExposeBifrostControlSubsystems(t *testing.T) {
 	t.Parallel()
 
@@ -329,6 +349,48 @@ func TestGatewayUsesCanonicalAnthropicToolConversion(t *testing.T) {
 	require.Equal(t, OutcomeSucceeded, terminal.Outcome)
 	require.Equal(t, ProtocolAnthropic, terminal.Protocol)
 	require.Equal(t, OperationMessages, terminal.Operation)
+	fasthttp.ReleaseResponse(response)
+}
+
+func TestGatewayPreservesNativeAnthropicWebSearchForProviderTranslation(t *testing.T) {
+	t.Parallel()
+
+	client := &fakeClient{}
+	settled := make(chan Settlement, 1)
+	gateway, err := New(Config{
+		Client: client,
+		Authenticate: func(context.Context, Credential) (Identity, error) {
+			return Identity{ScopeKind: "user", ScopeID: "user-1", CredentialID: "credential-1"}, nil
+		},
+		Prepare: func(_ context.Context, _ Identity, request Request) (PreparedRequest, error) {
+			require.Equal(t, ProtocolAnthropic, request.Protocol)
+			return PreparedRequest{ReservationID: "reservation-1", Provider: schemas.OpenAI, Model: "gpt-search"}, nil
+		},
+		Settle: func(_ context.Context, settlement Settlement) error {
+			settled <- settlement
+			return nil
+		},
+	})
+	require.NoError(t, err)
+
+	response := perform(gateway.Handler(), fasthttp.MethodPost, "/anthropic/v1/messages", `{
+		"model":"assistant","max_tokens":64,
+		"messages":[{"role":"user","content":"Search the current release."}],
+		"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":3,
+			"allowed_domains":["example.com"]}]
+	}`, "Bearer scoped-key")
+	require.Equal(t, fasthttp.StatusOK, response.StatusCode())
+	require.NotNil(t, client.responsesRequest)
+	require.Equal(t, schemas.OpenAI, client.responsesRequest.Provider)
+	require.Equal(t, "gpt-search", client.responsesRequest.Model)
+	require.NotNil(t, client.responsesRequest.Params)
+	require.Len(t, client.responsesRequest.Params.Tools, 1)
+	tool := client.responsesRequest.Params.Tools[0]
+	require.Equal(t, schemas.ResponsesToolTypeWebSearch, tool.Type)
+	require.NotNil(t, tool.ResponsesToolWebSearch)
+	require.Equal(t, 3, *tool.ResponsesToolWebSearch.MaxUses)
+	require.Equal(t, []string{"example.com"}, tool.ResponsesToolWebSearch.Filters.AllowedDomains)
+	require.Equal(t, OutcomeSucceeded, (<-settled).Outcome)
 	fasthttp.ReleaseResponse(response)
 }
 

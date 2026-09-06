@@ -14,6 +14,19 @@ import (
 
 var ErrStaleRuntimeRevision = errors.New("stale provider runtime revision")
 
+type UpstreamFormat string
+
+const (
+	UpstreamFormatProviderNative  UpstreamFormat = "provider_native"
+	UpstreamFormatAnthropic       UpstreamFormat = "anthropic"
+	UpstreamFormatOpenAIChat      UpstreamFormat = "openai_chat"
+	UpstreamFormatOpenAIResponses UpstreamFormat = "openai_responses"
+)
+
+func (format UpstreamFormat) Valid() bool {
+	return format == UpstreamFormatProviderNative || format == UpstreamFormatAnthropic || format == UpstreamFormatOpenAIChat || format == UpstreamFormatOpenAIResponses
+}
+
 type ProviderLifecycle interface {
 	UpdateProvider(schemas.ModelProvider) error
 	RemoveProvider(schemas.ModelProvider) error
@@ -22,11 +35,12 @@ type ProviderLifecycle interface {
 // RuntimeSpec contains the non-secret, revisioned physical provider settings
 // required to reuse one Bifrost runtime across requests.
 type RuntimeSpec struct {
-	ProviderID   string
-	Revision     int64
-	BaseProvider schemas.ModelProvider
-	BaseURL      string
-	Concurrency  int
+	ProviderID     string
+	Revision       int64
+	BaseProvider   schemas.ModelProvider
+	UpstreamFormat UpstreamFormat
+	BaseURL        string
+	Concurrency    int
 }
 
 type runtimeState struct {
@@ -62,6 +76,15 @@ func NewRuntimeRegistry(account *ScopedAccount, lifecycle ProviderLifecycle) (*R
 
 func RuntimeProvider(providerID string) schemas.ModelProvider {
 	return schemas.ModelProvider("flashyun-" + strings.ReplaceAll(providerID, "-", ""))
+}
+
+// RuntimeProviderForFormat returns the stable Bifrost identity for one
+// physical provider and one wire protocol. A single provider can expose
+// manually configured models through different compatible protocols, so the
+// wire format is part of the runtime identity rather than mutable shared
+// state.
+func RuntimeProviderForFormat(providerID string, format UpstreamFormat) schemas.ModelProvider {
+	return schemas.ModelProvider(fmt.Sprintf("%s-%s", RuntimeProvider(providerID), strings.ReplaceAll(string(format), "_", "-")))
 }
 
 func (registry *RuntimeRegistry) Ensure(ctx context.Context, specs []RuntimeSpec) error {
@@ -104,10 +127,10 @@ func (registry *RuntimeRegistry) Acquire(_ context.Context, specs []RuntimeSpec)
 }
 
 func (registry *RuntimeRegistry) ensure(spec RuntimeSpec) (schemas.ModelProvider, *runtimeState, error) {
-	if strings.TrimSpace(spec.ProviderID) == "" || spec.Revision < 1 || spec.BaseProvider == "" {
+	if strings.TrimSpace(spec.ProviderID) == "" || spec.Revision < 1 || spec.BaseProvider == "" || !spec.UpstreamFormat.Valid() {
 		return "", nil, fmt.Errorf("invalid provider runtime specification")
 	}
-	provider := RuntimeProvider(spec.ProviderID)
+	provider := RuntimeProviderForFormat(spec.ProviderID, spec.UpstreamFormat)
 	for {
 		registry.mu.Lock()
 		state := registry.states[provider]
@@ -134,10 +157,11 @@ func (registry *RuntimeRegistry) ensure(spec RuntimeSpec) (schemas.ModelProvider
 		if concurrency < 1 {
 			concurrency = 8
 		}
+		baseProvider, allowedRequests := runtimeProtocolConfig(spec.BaseProvider, spec.UpstreamFormat)
 		config := schemas.ProviderConfig{
 			NetworkConfig:            schemas.NetworkConfig{BaseURL: strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/"), AllowPrivateNetwork: true},
 			ConcurrencyAndBufferSize: schemas.ConcurrencyAndBufferSize{Concurrency: concurrency, BufferSize: concurrency * 4},
-			CustomProviderConfig:     &schemas.CustomProviderConfig{BaseProviderType: spec.BaseProvider},
+			CustomProviderConfig:     &schemas.CustomProviderConfig{BaseProviderType: baseProvider, AllowedRequests: allowedRequests},
 		}
 		if err := registry.account.UpsertProvider(ProviderSpec{Provider: provider, Config: config}); err != nil {
 			state.mu.Unlock()
@@ -154,6 +178,36 @@ func (registry *RuntimeRegistry) ensure(spec RuntimeSpec) (schemas.ModelProvider
 		state.lastUsed = registry.now()
 		state.mu.Unlock()
 		return provider, state, nil
+	}
+}
+
+func runtimeProtocolConfig(nativeProvider schemas.ModelProvider, format UpstreamFormat) (schemas.ModelProvider, *schemas.AllowedRequests) {
+	switch format {
+	case UpstreamFormatProviderNative:
+		return nativeProvider, nil
+	case UpstreamFormatAnthropic:
+		return schemas.Anthropic, &schemas.AllowedRequests{ListModels: true, Responses: true, ResponsesStream: true, CountTokens: true}
+	case UpstreamFormatOpenAIResponses:
+		return schemas.OpenAI, &schemas.AllowedRequests{ListModels: true, Responses: true, ResponsesStream: true, CountTokens: true,
+			Embedding: true, Rerank: true}
+	case UpstreamFormatOpenAIChat:
+		return schemas.OpenAI, &schemas.AllowedRequests{ListModels: true, ChatCompletion: true, ChatCompletionStream: true,
+			Embedding: true, Rerank: true}
+	default:
+		return "", nil
+	}
+}
+
+func AnthropicEndpointPreference(format UpstreamFormat, nativeDefault bool) (bool, error) {
+	switch format {
+	case UpstreamFormatProviderNative:
+		return nativeDefault, nil
+	case UpstreamFormatAnthropic:
+		return true, nil
+	case UpstreamFormatOpenAIChat, UpstreamFormatOpenAIResponses:
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid provider wire format")
 	}
 }
 
@@ -230,15 +284,20 @@ func (registry *RuntimeRegistry) retireState(provider schemas.ModelProvider, sta
 }
 
 func (registry *RuntimeRegistry) Retire(providerID string) error {
-	provider := RuntimeProvider(providerID)
+	baseProvider := string(RuntimeProvider(providerID))
 	registry.mu.Lock()
-	state := registry.states[provider]
-	registry.mu.Unlock()
-	if state == nil {
-		return nil
+	targets := make(map[schemas.ModelProvider]*runtimeState)
+	for provider, state := range registry.states {
+		name := string(provider)
+		if name == baseProvider || strings.HasPrefix(name, baseProvider+"-") {
+			targets[provider] = state
+		}
 	}
-	if !registry.retireState(provider, state, false) {
-		return fmt.Errorf("retire provider runtime")
+	registry.mu.Unlock()
+	for provider, state := range targets {
+		if !registry.retireState(provider, state, false) {
+			return fmt.Errorf("retire provider runtime")
+		}
 	}
 	return nil
 }

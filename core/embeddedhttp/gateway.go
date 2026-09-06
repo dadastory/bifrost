@@ -53,14 +53,19 @@ const (
 // Credential contains only the caller material required by the host's
 // authentication callback. The gateway never persists it.
 type Credential struct {
-	Authorization string
+	Authorization    string
+	AssistantContext string
 }
 
 // Identity is the authenticated FlashYun scope associated with one request.
 type Identity struct {
-	ScopeKind    string
-	ScopeID      string
-	CredentialID string
+	ScopeKind     string
+	ScopeID       string
+	CredentialID  string
+	OwnerUserID   string
+	AliasID       string
+	AliasRevision int64
+	Internal      bool
 }
 
 type Model struct {
@@ -289,7 +294,8 @@ func (gateway *Gateway) authenticate(ctx *fasthttp.RequestCtx) (context.Context,
 	requestContext, requestCorrelation := correlatedContext(ctx)
 	ctx.Response.Header.Set("X-Request-ID", requestCorrelation.requestID)
 	identity, err := gateway.config.Authenticate(requestContext, Credential{
-		Authorization: authorization,
+		Authorization:    authorization,
+		AssistantContext: strings.TrimSpace(string(ctx.Request.Header.Peek("X-FlashYun-Assistant-Context"))),
 	})
 	if err != nil {
 		writeError(ctx, fasthttp.StatusUnauthorized, "authentication_failed", "authentication failed")
