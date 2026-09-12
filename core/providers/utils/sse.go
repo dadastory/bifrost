@@ -3,6 +3,7 @@ package utils
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 )
 
 const (
-	sseInitialBufSize = 8 * 1024        // 8KB — sufficient for >99.9% of SSE lines
+	sseInitialBufSize = 8 * 1024         // 8KB — sufficient for >99.9% of SSE lines
 	sseMaxBufSize     = 10 * 1024 * 1024 // 10MB — allow large tokens (tool calls, audio)
 )
 
@@ -48,6 +49,35 @@ func SSEStreamEndedOnMarker(r SSEDataReader) bool {
 		return t.SawDoneMarker()
 	}
 	return true
+}
+
+// SSEPostFinishTerminator is optionally implemented by SSE readers that can end
+// the stream on consecutive comments received after the caller has seen a
+// finish_reason. An upstream still producing sends its trailing usage chunk and
+// "data: [DONE]" back to back, so comments arriving after semantic completion
+// mean it has nothing left to send and is only holding the connection open.
+type SSEPostFinishTerminator interface {
+	EndOnCommentAfterFinish()
+	EndedOnComment() bool
+}
+
+// SSEEndOnCommentAfterFinish arms r to end the stream on the next SSE comment.
+// No-op for readers that do not implement SSEPostFinishTerminator (e.g. an
+// enterprise-injected SSEReaderFactory), which keep waiting for [DONE] or EOF.
+func SSEEndOnCommentAfterFinish(r SSEDataReader) {
+	if t, ok := r.(SSEPostFinishTerminator); ok {
+		t.EndOnCommentAfterFinish()
+	}
+}
+
+// SSEEndedOnComment reports whether r stopped on a post-finish comment rather
+// than at the end of the body. The connection is still open in that case, so
+// cleanup must abandon it instead of draining or releasing it.
+func SSEEndedOnComment(r SSEDataReader) bool {
+	if t, ok := r.(SSEPostFinishTerminator); ok {
+		return t.EndedOnComment()
+	}
+	return false
 }
 
 // SSEReaderFactory creates SSE readers for streaming response processing.
@@ -97,6 +127,11 @@ type defaultSSEDataReader struct {
 	scanner *bufio.Scanner
 	pending []byte // line carried over from an aborted multi-line JSON accumulation
 	sawDone bool   // stream ended on "data: [DONE]" rather than a bare body EOF
+	// endOnComment is armed once the caller has seen a finish_reason; sawComment
+	// records that a comment then ended the stream with the body still open.
+	endOnComment bool
+	sawComment   bool
+	commentsSeen int
 	// ctx carries the request context so the per-event copy out of the scanner buffer
 	// can be attributed to the "response-parse" stream phase centrally, for every
 	// provider that uses the shared reader — rather than each provider timing its own
@@ -106,6 +141,12 @@ type defaultSSEDataReader struct {
 
 // SawDoneMarker implements SSEStreamTerminator.
 func (r *defaultSSEDataReader) SawDoneMarker() bool { return r.sawDone }
+
+// EndOnCommentAfterFinish implements SSEPostFinishTerminator.
+func (r *defaultSSEDataReader) EndOnCommentAfterFinish() { r.endOnComment = true }
+
+// EndedOnComment implements SSEPostFinishTerminator.
+func (r *defaultSSEDataReader) EndedOnComment() bool { return r.sawComment }
 
 func newDefaultSSEDataReader(ctx *schemas.BifrostContext, reader io.Reader) *defaultSSEDataReader {
 	scanner := bufio.NewScanner(reader)
@@ -134,9 +175,24 @@ func (r *defaultSSEDataReader) ReadDataLine() ([]byte, error) {
 			break
 		}
 		// Skip empty lines and comments
-		if len(line) == 0 || line[0] == ':' {
+		if len(line) == 0 {
 			continue
 		}
+		if line[0] == ':' {
+			// Heartbeats after finish_reason mean nothing further is coming. Two are
+			// required so a keepalive that merely straddles the trailing usage chunk
+			// cannot end the stream early; that chunk resets the count below.
+			if r.endOnComment {
+				r.commentsSeen++
+				if r.commentsSeen >= 2 {
+					r.sawComment = true
+					return nil, io.EOF
+				}
+			}
+			continue
+		}
+		// Any real SSE line means the upstream is still making progress.
+		r.commentsSeen = 0
 
 		// Parse "data:" lines
 		if bytes.HasPrefix(line, sseDataPrefix) {
@@ -174,6 +230,14 @@ func (r *defaultSSEDataReader) ReadDataLine() ([]byte, error) {
 		return append([]byte(nil), line...), nil
 	}
 	if err := r.scanner.Err(); err != nil {
+		// The SSE reader owns framing semantics: both EOF variants mean that the
+		// transport stopped yielding events. Provider loops then decide whether
+		// the stop was clean from [DONE] or their protocol-specific terminal event.
+		// Passing io.ErrUnexpectedEOF through as a generic scanner error bypasses
+		// that semantic truncation check and produces a non-retryable internal error.
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, io.EOF
+		}
 		return nil, err
 	}
 	return nil, io.EOF
@@ -290,6 +354,9 @@ func (r *defaultSSEEventReader) ReadEvent() (string, []byte, error) {
 	}
 
 	if err := r.scanner.Err(); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return "", nil, io.EOF
+		}
 		return "", nil, err
 	}
 	return "", nil, io.EOF
