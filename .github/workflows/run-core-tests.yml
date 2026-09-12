@@ -159,7 +159,7 @@ jobs:
       # tests/integrations/python (a dependency manifest, not a package). Kept in step
       # with the same block in release-pipeline.yml's test-core-integrations job.
       - name: Install uv
-        uses: step-security/setup-uv@ccf0a26ce9117d9e99292b0ce953ea5d9ffe778e # v7.3.0
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           version: "0.11.0"
           python-version: "3.12"
